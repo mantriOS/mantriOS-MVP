@@ -9,6 +9,8 @@ from app.schemas.petitions import (
     AnalyticsResponse,
     CountByValue,
     DashboardStatsResponse,
+    OfficerOverrideRequest,
+    OfficerOverrideResponse,
     PetitionListResponse,
     PetitionResponse,
 )
@@ -66,12 +68,79 @@ async def list_petitions(
 async def get_petition(petition_id: int) -> PetitionResponse:
     try:
         petition = await db.get_petition(petition_id)
+        if petition is not None:
+            override = await db.get_petition_override(petition_id)
+            petition["officer_override"] = (
+                {
+                    "department_code": override.get("overridden_department_code"),
+                    "priority": override.get("overridden_priority"),
+                    "reason": override.get("override_reason"),
+                    "officer_id": override.get("officer_id"),
+                }
+                if override
+                else None
+            )
     except Exception as exc:
         logger.exception("Could not retrieve petition %s", petition_id)
         raise HTTPException(status_code=502, detail="Unable to retrieve the petition.") from exc
     if petition is None:
         raise HTTPException(status_code=404, detail="Petition not found.")
     return petition
+
+
+@router.put("/petitions/{petition_id}/override", response_model=Optional[OfficerOverrideResponse])
+async def save_petition_override(
+    petition_id: int,
+    request: OfficerOverrideRequest,
+) -> Optional[OfficerOverrideResponse]:
+    """Save the officer's changes from the AI suggested department and priority."""
+
+    try:
+        petition = await db.get_petition(petition_id)
+        if petition is None:
+            raise HTTPException(status_code=404, detail="Petition not found.")
+        if not petition.get("analysis"):
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot save an officer assignment before AI analysis exists.",
+            )
+
+        ai_analysis = petition["analysis"]
+        department_override = (
+            request.department_code
+            if request.department_code != ai_analysis["department_code"]
+            else None
+        )
+        priority_override = (
+            request.priority
+            if request.priority != ai_analysis["priority"]
+            else None
+        )
+
+        if department_override is None and priority_override is None:
+            await db.delete_petition_override(petition_id)
+            return None
+
+        row = await db.save_petition_override(
+            petition_id=petition_id,
+            department_code=department_override,
+            priority=priority_override,
+            reason=(request.reason.strip() or None) if request.reason else None,
+        )
+        return OfficerOverrideResponse(
+            department_code=row.get("overridden_department_code"),
+            priority=row.get("overridden_priority"),
+            reason=row.get("override_reason"),
+            officer_id=row.get("officer_id"),
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Could not save officer override for petition %s", petition_id)
+        raise HTTPException(
+            status_code=502,
+            detail="Unable to save officer assignment.",
+        ) from exc
 
 
 @router.get("/petitions/{petition_id}/documents/{document_id}/url")

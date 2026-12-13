@@ -6,10 +6,12 @@ import type {
   Petition,
   PetitionDocument,
   PetitionDocumentUrl,
+  PetitionOfficerOverride,
   PetitionListParams,
   PetitionListResponse,
   ProcessEmailRequest,
   ProcessEmailResponse,
+  SavePetitionOverrideRequest,
 } from "@/types/petition";
 
 export { ApiError } from "@/lib/api";
@@ -26,6 +28,16 @@ export async function fetchAnalytics(): Promise<AnalyticsStats> {
 
 export async function fetchPetition(id: number): Promise<Petition> {
   return apiClient<Petition>(`/api/v1/petitions/${id}`);
+}
+
+export async function savePetitionOverride(
+  petitionId: number,
+  assignment: SavePetitionOverrideRequest,
+): Promise<PetitionOfficerOverride | null> {
+  return apiClient<PetitionOfficerOverride | null>(`/api/v1/petitions/${petitionId}/override`, {
+    method: "PUT",
+    body: JSON.stringify(assignment),
+  });
 }
 
 export async function fetchPetitionDocuments(petitionId: number): Promise<PetitionDocument[]> {

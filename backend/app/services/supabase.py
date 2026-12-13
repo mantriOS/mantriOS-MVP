@@ -367,6 +367,75 @@ async def get_historical_decisions(
     return historical_decisions
 
 
+async def get_petition_override(petition_id: int) -> Dict[str, Any] | None:
+    """Fetch the current officer override for a petition, if one exists."""
+
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        response = await client.get(
+            _api_url("petition_overrides"),
+            params={
+                "select": (
+                    "petition_id,officer_id,overridden_department_code,"
+                    "overridden_priority,override_reason"
+                ),
+                "petition_id": f"eq.{petition_id}",
+                "limit": "1",
+            },
+            headers=_get_headers(),
+        )
+        response.raise_for_status()
+        rows = response.json()
+
+    return rows[0] if rows else None
+
+
+async def save_petition_override(
+    petition_id: int,
+    department_code: str | None,
+    priority: str | None,
+    reason: str | None,
+) -> Dict[str, Any]:
+    """Upsert changed officer decisions; officer identity is unavailable in this MVP."""
+
+    payload = {
+        "petition_id": petition_id,
+        "officer_id": None,
+        "overridden_department_code": department_code,
+        "overridden_priority": priority,
+        "override_reason": reason,
+    }
+    headers = {
+        **_get_headers(),
+        "Prefer": "resolution=merge-duplicates,return=representation",
+    }
+
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        response = await client.post(
+            _api_url("petition_overrides"),
+            params={"on_conflict": "petition_id"},
+            json=payload,
+            headers=headers,
+        )
+        response.raise_for_status()
+        rows = response.json()
+
+    if not rows:
+        raise RuntimeError("Supabase returned no row when saving officer override.")
+    return rows[0]
+
+
+async def delete_petition_override(petition_id: int) -> None:
+    """Remove an override when the officer restores all AI suggestions."""
+
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        response = await client.delete(
+            _api_url("petition_overrides"),
+            params={"petition_id": f"eq.{petition_id}"},
+            headers=_get_headers(),
+        )
+        response.raise_for_status()
+
+
 
 # ── Global Email Branding (Header & Footer) ───────────────────────────────────
 

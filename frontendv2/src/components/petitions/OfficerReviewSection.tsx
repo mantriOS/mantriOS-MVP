@@ -1,5 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { UserCheck, Building2, AlertTriangle, Save, CheckCircle2 } from "lucide-react";
+import { savePetitionOverride } from "@/services/api";
 import type { Petition } from "@/types/petition";
 
 interface OfficerReviewSectionProps {
@@ -8,13 +10,49 @@ interface OfficerReviewSectionProps {
 }
 
 const PRIORITIES = ["HIGH", "MEDIUM", "LOW"];
+const DEPARTMENT_CODES = ["SCH", "DHE", "DTE", "UNI", "INF", "ADM", "OTH"];
 
 export function OfficerReviewSection({ petition, departments }: OfficerReviewSectionProps) {
-  const [selectedDepartment, setSelectedDepartment] = useState<string>(petition.analysis?.department_code || "");
-  const [selectedPriority, setSelectedPriority] = useState<string>(petition.analysis?.priority || "MEDIUM");
+  const queryClient = useQueryClient();
+  const [selectedDepartment, setSelectedDepartment] = useState<string>(
+    petition.officer_override?.department_code || petition.analysis?.department_code || "",
+  );
+  const [selectedPriority, setSelectedPriority] = useState<string>(
+    petition.officer_override?.priority || petition.analysis?.priority || "MEDIUM",
+  );
+  const [reason, setReason] = useState(petition.officer_override?.reason || "");
+
+  const saveMutation = useMutation({
+    mutationFn: () => savePetitionOverride(petition.id, {
+      department_code: selectedDepartment,
+      priority: selectedPriority,
+      reason: reason.trim() || null,
+    }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["petition", petition.id] });
+    },
+  });
+
+  useEffect(() => {
+    setSelectedDepartment(
+      petition.officer_override?.department_code || petition.analysis?.department_code || "",
+    );
+    setSelectedPriority(
+      petition.officer_override?.priority || petition.analysis?.priority || "MEDIUM",
+    );
+    setReason(petition.officer_override?.reason || "");
+  }, [petition.id, petition.officer_override, petition.analysis]);
 
   const aiDepartment = petition.analysis?.department_code;
   const aiPriority = petition.analysis?.priority;
+  const currentDepartment = petition.officer_override?.department_code || aiDepartment || "";
+  const currentPriority = petition.officer_override?.priority || aiPriority || "MEDIUM";
+  const hasUnsavedChanges =
+    selectedDepartment !== currentDepartment ||
+    selectedPriority !== currentPriority ||
+    (Boolean(petition.officer_override) &&
+      (reason.trim() || "") !== (petition.officer_override?.reason || ""));
+  const departmentOptions = [...new Set([...DEPARTMENT_CODES, ...departments])];
 
   const isDepartmentOverridden = aiDepartment && selectedDepartment && selectedDepartment !== aiDepartment;
   const isPriorityOverridden = aiPriority && selectedPriority && selectedPriority !== aiPriority;
@@ -45,11 +83,14 @@ export function OfficerReviewSection({ petition, departments }: OfficerReviewSec
           </label>
           <select
             value={selectedDepartment}
-            onChange={(e) => setSelectedDepartment(e.target.value)}
+            onChange={(e) => {
+              setSelectedDepartment(e.target.value);
+              saveMutation.reset();
+            }}
             className="w-full rounded-lg border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:ring-indigo-500/20"
           >
             <option value="" disabled>Select Department</option>
-            {departments.map((dept) => (
+            {departmentOptions.map((dept) => (
               <option key={dept} value={dept}>
                 {dept}
               </option>
@@ -79,7 +120,10 @@ export function OfficerReviewSection({ petition, departments }: OfficerReviewSec
           </label>
           <select
             value={selectedPriority}
-            onChange={(e) => setSelectedPriority(e.target.value)}
+            onChange={(e) => {
+              setSelectedPriority(e.target.value);
+              saveMutation.reset();
+            }}
             className="w-full rounded-lg border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:ring-indigo-500/20"
           >
             {PRIORITIES.map((priority) => (
@@ -99,13 +143,43 @@ export function OfficerReviewSection({ petition, departments }: OfficerReviewSec
         </div>
       </div>
 
+      <div className="space-y-2">
+        <label htmlFor={`override-reason-${petition.id}`} className="text-[11px] font-semibold text-slate-700 uppercase tracking-wider">
+          Reason for change <span className="font-normal normal-case text-slate-400">(optional)</span>
+        </label>
+        <textarea
+          id={`override-reason-${petition.id}`}
+          value={reason}
+          onChange={(e) => {
+            setReason(e.target.value);
+            saveMutation.reset();
+          }}
+          maxLength={2000}
+          rows={2}
+          placeholder="Briefly explain why the AI suggestion was changed."
+          className="w-full resize-y rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:ring-indigo-500/20"
+        />
+      </div>
+
       <div className="pt-4 border-t border-slate-100 flex justify-end">
-        <button
-          disabled
-          className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white opacity-60 cursor-not-allowed transition-all"
-        >
-          <Save className="size-3.5" /> Save Assignment (Coming soon)
-        </button>
+        <div className="flex flex-col items-end gap-2">
+          {saveMutation.error && (
+            <p role="alert" className="text-xs text-red-600">{saveMutation.error.message}</p>
+          )}
+          {saveMutation.isSuccess && <p role="status" className="text-xs text-emerald-700">Assignment saved.</p>}
+          {!hasUnsavedChanges && !saveMutation.isSuccess && (
+            <p className="text-xs text-slate-500">No unsaved assignment changes.</p>
+          )}
+          <button
+            type="button"
+            disabled={!hasUnsavedChanges || saveMutation.isPending || !aiDepartment}
+            onClick={() => saveMutation.mutate()}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white transition-all hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Save className="size-3.5" />
+            {saveMutation.isPending ? "Saving…" : "Save Assignment"}
+          </button>
+        </div>
       </div>
     </section>
   );

@@ -1,4 +1,15 @@
 import os
+import logging
+
+log_level_name = os.getenv("LOG_LEVEL", "INFO").upper()
+log_level = getattr(logging, log_level_name, logging.INFO)
+logging.basicConfig(
+    level=log_level,
+    format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+)
+# Gunicorn may install handlers before importing this module, in which case
+# basicConfig leaves the existing handlers in place. Set the root level either way.
+logging.getLogger().setLevel(log_level)
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware

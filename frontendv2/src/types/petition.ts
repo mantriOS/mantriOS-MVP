@@ -23,6 +23,20 @@ export interface Petition {
   body: string;
   status: PetitionStatus;
   analysis: PetitionAnalysis | null;
+  officer_override?: PetitionOfficerOverride | null;
+}
+
+export interface PetitionOfficerOverride {
+  department_code: string | null;
+  priority: Priority | null;
+  reason: string | null;
+  officer_id: string | null;
+}
+
+export interface SavePetitionOverrideRequest {
+  department_code: string;
+  priority: Priority;
+  reason?: string | null;
 }
 
 export interface PetitionDocument {

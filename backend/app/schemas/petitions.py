@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -11,12 +11,26 @@ class AnalysisResponse(BaseModel):
     reason: str
 
 
+class OfficerOverrideResponse(BaseModel):
+    department_code: Optional[str] = None
+    priority: Optional[str] = None
+    reason: Optional[str] = None
+    officer_id: Optional[str] = None
+
+
+class OfficerOverrideRequest(BaseModel):
+    department_code: Literal["SCH", "DHE", "DTE", "UNI", "INF", "ADM", "OTH"]
+    priority: Literal["LOW", "MEDIUM", "HIGH"]
+    reason: Optional[str] = Field(default=None, max_length=2000)
+
+
 class PetitionResponse(BaseModel):
     id: int
     subject: str
     body: str
     status: str
     analysis: Optional[AnalysisResponse] = None
+    officer_override: Optional[OfficerOverrideResponse] = None
 
 
 class PetitionListResponse(BaseModel):
