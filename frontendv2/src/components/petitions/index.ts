@@ -17,3 +17,4 @@ export * from "./OfficerReviewSection";
 export * from "./ForwardPetitionDialog";
 export * from "./PetitionCorrespondence";
 export * from "./PetitionActionStatus";
+export * from "./PetitionDocuments";

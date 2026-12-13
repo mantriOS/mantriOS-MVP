@@ -4,6 +4,8 @@ import type {
   AnalyticsStats,
   DashboardStats,
   Petition,
+  PetitionDocument,
+  PetitionDocumentUrl,
   PetitionListParams,
   PetitionListResponse,
   ProcessEmailRequest,
@@ -24,6 +26,19 @@ export async function fetchAnalytics(): Promise<AnalyticsStats> {
 
 export async function fetchPetition(id: number): Promise<Petition> {
   return apiClient<Petition>(`/api/v1/petitions/${id}`);
+}
+
+export async function fetchPetitionDocuments(petitionId: number): Promise<PetitionDocument[]> {
+  return apiClient<PetitionDocument[]>(`/api/v1/petitions/${petitionId}/documents`);
+}
+
+export async function fetchPetitionDocumentUrl(
+  petitionId: number,
+  documentId: number,
+): Promise<PetitionDocumentUrl> {
+  return apiClient<PetitionDocumentUrl>(
+    `/api/v1/petitions/${petitionId}/documents/${documentId}/url`,
+  );
 }
 
 export async function fetchPetitionList(params?: PetitionListParams): Promise<PetitionListResponse> {
@@ -89,6 +104,18 @@ export function usePetition(
     queryKey: ["petition", id],
     queryFn: () => fetchPetition(id),
     enabled: Boolean(id && !isNaN(id)),
+    ...options,
+  });
+}
+
+export function usePetitionDocuments(
+  petitionId: number,
+  options?: Omit<UseQueryOptions<PetitionDocument[], ApiError>, "queryKey" | "queryFn">
+) {
+  return useQuery<PetitionDocument[], ApiError>({
+    queryKey: ["petition-documents", petitionId],
+    queryFn: () => fetchPetitionDocuments(petitionId),
+    enabled: Boolean(petitionId && !isNaN(petitionId)),
     ...options,
   });
 }

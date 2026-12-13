@@ -25,6 +25,25 @@ export interface Petition {
   analysis: PetitionAnalysis | null;
 }
 
+export interface PetitionDocument {
+  id: number;
+  petition_id: number;
+  filename: string;
+  mime_type: string | null;
+  file_size_bytes: number | null;
+  document_type?: string | null;
+  document_summary?: string | null;
+  readability?: string | null;
+}
+
+export interface PetitionDocumentUrl {
+  document_id: number;
+  petition_id: number;
+  filename: string;
+  url: string;
+  expires_in: number;
+}
+
 export interface CountByValue {
   value: string;
   count: number;

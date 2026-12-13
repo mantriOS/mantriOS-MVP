@@ -13,6 +13,7 @@ import {
   ForwardPetitionDialog,
   PetitionCorrespondence,
   PetitionActionStatus,
+  PetitionDocuments,
 } from "@/components/petitions";
 
 export const Route = createFileRoute("/_authenticated/petitions/$petitionId")({
@@ -55,6 +56,7 @@ function PetitionDetailPage() {
         {/* Main Content Area (2 cols on desktop) */}
         <div className="lg:col-span-2 space-y-6">
           <PetitionContent petition={petition} />
+          <PetitionDocuments petitionId={petition.id} />
           <PetitionSummary analysis={petition.analysis} />
           <OfficerReviewSection petition={petition} departments={departments} />
           <PetitionCorrespondence petition={petition} />
