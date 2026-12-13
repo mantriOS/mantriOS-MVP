@@ -1,6 +1,6 @@
 import os
 from typing import Any, Dict, Optional
-
+import asyncio
 from pathlib import Path
 import httpx
 from dotenv import load_dotenv
@@ -160,65 +160,212 @@ async def get_petition(petition_id: int) -> Optional[Dict[str, Any]]:
     return next((row for row in rows if row["id"] == petition_id), None)
 
 
-async def search_similar_petitions(
-    embedding: list[float],
-    top_k: int = 3,
-    similarity_threshold: float = 0.35,
-) -> list[Dict[str, Any]]:
-    """
-    Finds top-k semantically similar historical petitions using Supabase RPC `match_petitions`.
-    Returns empty list gracefully if RPC or table is not yet migrated.
-    """
-    url = f"{SUPABASE_URL}/rest/v1/rpc/match_petitions"
-    payload = {
-        "query_embedding": embedding,
-        "match_count": top_k,
-        "similarity_threshold": similarity_threshold,
-    }
 
-    try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            response = await client.post(url, json=payload, headers=_get_headers())
-            if response.status_code == 200:
-                return response.json()
-            return []
-    except Exception:
-        return []
+import logging
+
+logger = logging.getLogger(__name__)
 
 
 async def upsert_petition_embedding(
     petition_id: int,
-    content_hash: str,
+    canonical_text: str,
     embedding: list[float],
-    department_code: str,
-    priority: str,
-    summary: str,
-) -> bool:
-    """
-    Stores or updates a petition embedding vector for future RAG few-shot retrieval.
-    Gracefully handles cases where the table doesn't exist yet.
-    """
+) -> None:
+    """Insert or update a petition's canonical text and embedding."""
+
     url = _api_url("petition_embeddings")
+
     payload = {
         "petition_id": petition_id,
-        "content_hash": content_hash,
+        "canonical_text": canonical_text,
         "embedding": embedding,
-        "department_code": department_code,
-        "priority": priority,
-        "summary": summary,
     }
 
     headers = {
         **_get_headers(),
-        "Prefer": "resolution=merge-duplicates",
+        "Prefer": "resolution=merge-duplicates,return=representation",
     }
 
-    try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            response = await client.post(url, json=payload, headers=headers)
-            return response.status_code in (200, 201)
-    except Exception:
-        return False
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        response = await client.post(
+            url,
+            params={"on_conflict": "petition_id"},
+            json=payload,
+            headers=headers,
+        )
+        response.raise_for_status()
+
+    logger.info("Stored embedding for petition %s", petition_id)
+
+
+async def search_similar_petitions(
+    embedding: list[float],
+    top_k: int = 5,
+) -> list[Dict[str, Any]]:
+    """Retrieve the most similar historical petitions."""
+
+    url = f"{SUPABASE_URL}/rest/v1/rpc/match_petition_embeddings"
+
+    payload = {
+        "p_query_embedding": embedding,
+        "p_match_count": min(max(top_k, 1), 5),
+    }
+
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        response = await client.post(
+            url,
+            json=payload,
+            headers=_get_headers(),
+        )
+        response.raise_for_status()
+        return response.json()
+
+
+async def get_historical_decisions(
+    petition_ids: list[int],
+) -> Dict[int, Dict[str, Any]]:
+    """
+    Fetch AI analysis and officer overrides for retrieved petitions.
+
+    AI predictions and officer overrides are kept separate.
+    Missing override records do not imply officer approval.
+    """
+
+    if not petition_ids:
+        return {}
+
+    # Remove duplicate IDs and ensure integer values.
+    petition_ids = list(dict.fromkeys(int(pid) for pid in petition_ids))
+
+    id_filter = f"in.({','.join(map(str, petition_ids))})"
+
+    analysis_params = {
+        "select": (
+            "id,petition_id,summary,department_code,"
+            "priority,confidence,reason"
+        ),
+        "petition_id": id_filter,
+        "order": "id.desc",
+    }
+
+    override_params = {
+        "select": (
+            "petition_id,officer_id,overridden_department_code,"
+            "overridden_priority,override_reason"
+        ),
+        "petition_id": id_filter,
+    }
+
+    async with httpx.AsyncClient(timeout=30.0) as client:
+
+        analysis_response, override_response = await asyncio.gather(
+            client.get(
+                _api_url("analysis"),
+                params=analysis_params,
+                headers=_get_headers(),
+            ),
+            client.get(
+                _api_url("petition_overrides"),
+                params=override_params,
+                headers=_get_headers(),
+            ),
+        )
+
+        analysis_response.raise_for_status()
+        override_response.raise_for_status()
+
+        analysis_rows = analysis_response.json()
+        override_rows = override_response.json()
+
+    # Faster Dictionary Lookup using petition id.
+    analyses = {}
+
+    for row in analysis_rows:
+        petition_id = row["petition_id"]
+
+        if petition_id not in analyses:
+            analyses[petition_id] = row
+
+    # Dictionary Comprehension
+    overrides = {
+        row["petition_id"]: row
+        for row in override_rows
+    }
+
+    historical_decisions = {}
+
+    for petition_id in petition_ids:
+
+        analysis = analyses.get(petition_id)
+        override = overrides.get(petition_id)
+
+        ai_analysis = None
+
+        if analysis:
+            ai_analysis = {
+                "summary": analysis.get("summary"),
+                "department_code": analysis.get("department_code"),
+                "priority": analysis.get("priority"),
+                "confidence": analysis.get("confidence"),
+                "reason": analysis.get("reason"),
+            }
+
+        officer_override = None
+
+        if override:
+            officer_override = {
+                "department_code": override.get(
+                    "overridden_department_code"
+                ),
+                "priority": override.get("overridden_priority"),
+                "reason": override.get("override_reason"),
+                "officer_id": override.get("officer_id"),
+            }
+
+        # Use officer overrides where provided.
+        # Otherwise retain the AI prediction.
+        final_department = (
+            officer_override["department_code"]
+            if officer_override
+            and officer_override["department_code"] is not None
+            else ai_analysis["department_code"]
+            if ai_analysis
+            else None
+        )
+
+        final_priority = (
+            officer_override["priority"]
+            if officer_override
+            and officer_override["priority"] is not None
+            else ai_analysis["priority"]
+            if ai_analysis
+            else None
+        )
+
+        historical_decisions[petition_id] = {
+            "petition_id": petition_id,
+            "ai_analysis": ai_analysis,
+            "officer_override": officer_override,
+            "final_decision": {
+                "department_code": final_department,
+                "priority": final_priority,
+            },
+            "decision_source": (
+                "officer_override"
+                if officer_override
+                else "ai_analysis_only"
+                if ai_analysis
+                else "no_decision_available"
+            ),
+        }
+
+    logger.info(
+        "Fetched historical decisions for %d petitions.",
+        len(historical_decisions),
+    )
+
+    return historical_decisions
+
 
 
 # ── Global Email Branding (Header & Footer) ───────────────────────────────────
@@ -343,3 +490,90 @@ async def delete_signature(sig_id: int) -> bool:
         return response.status_code in (200, 204)
 
 
+async def insert_petition_document(
+    petition_id: int,
+    filename: str,
+    document_type: str,
+    document_summary: str,
+    relevant_information: str,
+    readability: str,
+    s3_key: str | None = None,
+    mime_type: str | None = None,
+    file_size_bytes: int | None = None,
+) -> int:
+    """Insert attachment metadata linked to a petition."""
+
+    url = _api_url("petition_documents")
+
+    payload = {
+        "petition_id": petition_id,
+        "filename": filename,
+        "document_type": document_type,
+        "document_summary": document_summary,
+        "relevant_information": relevant_information,
+        "readability": readability,
+        "s3_key": s3_key,
+        "mime_type": mime_type,
+        "file_size_bytes": file_size_bytes,
+    }
+
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        response = await client.post(
+            url,
+            json=payload,
+            headers=_get_headers(),
+        )
+        response.raise_for_status()
+
+        data = response.json()
+
+        if not data:
+            raise RuntimeError(
+                "Supabase returned empty response when inserting document."
+            )
+
+        return data[0]["id"]
+
+
+
+async def get_petition_document(
+    petition_id: int,
+    document_id: int,
+) -> Dict[str, Any] | None:
+    """Retrieve a document only if it belongs to the requested petition."""
+
+    url = _api_url("petition_documents")
+
+    params = {
+        "select": "id,petition_id,filename,s3_key,mime_type,file_size_bytes",
+        "id": f"eq.{document_id}",
+        "petition_id": f"eq.{petition_id}",
+        "limit": "1",
+    }
+
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        response = await client.get(
+            url,
+            params=params,
+            headers=_get_headers(),
+        )
+        response.raise_for_status()
+        data = response.json()
+
+    return data[0] if data else None
+
+
+async def list_petition_documents(petition_id: int) -> list[Dict[str, Any]]:
+    """List attachment metadata for one petition, newest document ID last."""
+
+    url = _api_url("petition_documents")
+    params = {
+        "select": "id,petition_id,filename,mime_type,file_size_bytes,document_type,document_summary,readability",
+        "petition_id": f"eq.{petition_id}",
+        "order": "id.asc",
+    }
+
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        response = await client.get(url, params=params, headers=_get_headers())
+        response.raise_for_status()
+        return response.json()

@@ -37,29 +37,71 @@ def get_s3_client():
             logger.warning("Failed to initialize S3 with profile %s: %s", profile, e)
     return boto3.client("s3", region_name=AWS_REGION)
 
-
-async def upload_attachment_to_s3(petition_id: int, filename: str, content_type: str, data_base64: str) -> str:
+async def upload_attachment_to_s3(
+    petition_id: int,
+    filename: str,
+    content_type: str,
+    data_base64: str
+) -> str:
     """
-    Decodes base64 data and uploads it to S3 under petitions/{petition_id}/{filename}.
-    Returns the S3 URL.
+    Uploads an attachment to S3 and returns its URL.
     """
     try:
         s3 = get_s3_client()
         raw_bytes = base64.b64decode(data_base64)
-        object_key = f"petitions/{petition_id}/{filename}"
-        
+        object_key = get_attachment_s3_key(petition_id, filename)
+
         s3.put_object(
             Bucket=S3_BUCKET_NAME,
             Key=object_key,
             Body=raw_bytes,
             ContentType=content_type,
         )
-        s3_url = f"https://{S3_BUCKET_NAME}.s3.{AWS_REGION}.amazonaws.com/{object_key}"
-        logger.info("Uploaded attachment to S3: %s", s3_url)
+
+        s3_url = (
+            f"https://{S3_BUCKET_NAME}.s3."
+            f"{AWS_REGION}.amazonaws.com/{object_key}"
+        )
+
+        logger.info("Uploaded attachment to S3: %s", object_key)
         return s3_url
+
     except Exception as e:
         logger.error("Failed to upload to S3: %s", str(e))
         raise
+
+
+
+def generate_presigned_attachment_url(
+    s3_key: str,
+    expiration: int = 300,
+    content_type: str | None = None,
+) -> str:
+    """Generate a temporary URL for viewing a private S3 attachment."""
+
+    try:
+        s3 = get_s3_client()
+
+        params = {
+            "Bucket": S3_BUCKET_NAME,
+            "Key": s3_key,
+            "ResponseContentDisposition": "inline",
+        }
+
+        if content_type:
+            params["ResponseContentType"] = content_type
+
+        return s3.generate_presigned_url(
+            ClientMethod="get_object",
+            Params=params,
+            ExpiresIn=expiration,
+        )
+
+    except ClientError as e:
+        logger.error("Failed to generate pre-signed URL: %s", str(e))
+        raise
+
+
 
 async def upload_branding_asset_to_s3(category: str, filename: str, content_type: str, data_bytes: bytes) -> str:
     """
@@ -84,3 +126,5 @@ async def upload_branding_asset_to_s3(category: str, filename: str, content_type
         logger.error("Failed to upload branding asset to S3: %s", str(e))
         raise
 
+def get_attachment_s3_key(petition_id: int, filename: str) -> str:
+    return f"petitions/{petition_id}/{filename}"

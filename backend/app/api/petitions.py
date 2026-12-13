@@ -13,6 +13,7 @@ from app.schemas.petitions import (
     PetitionResponse,
 )
 from app.services import supabase as db
+from app.services.s3 import generate_presigned_attachment_url
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +72,77 @@ async def get_petition(petition_id: int) -> PetitionResponse:
     if petition is None:
         raise HTTPException(status_code=404, detail="Petition not found.")
     return petition
+
+
+@router.get("/petitions/{petition_id}/documents/{document_id}/url")
+async def get_petition_document_url(
+    petition_id: int,
+    document_id: int,
+):
+    """Generate a temporary URL to view a petition attachment."""
+
+    try:
+        document = await db.get_petition_document(
+            petition_id=petition_id,
+            document_id=document_id,
+        )
+
+        if document is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Document not found for this petition.",
+            )
+
+        s3_key = document.get("s3_key")
+
+        if not s3_key:
+            raise HTTPException(
+                status_code=409,
+                detail="Document has no S3 object reference.",
+            )
+
+        url = generate_presigned_attachment_url(
+            s3_key=s3_key,
+            expiration=300,
+            content_type=document.get("mime_type"),
+        )
+
+        return {
+            "document_id": document["id"],
+            "petition_id": document["petition_id"],
+            "filename": document["filename"],
+            "url": url,
+            "expires_in": 300,
+        }
+
+    except HTTPException:
+        raise
+
+    except Exception as exc:
+        logger.exception(
+            "Could not generate document URL for petition=%s, document=%s",
+            petition_id,
+            document_id,
+        )
+        raise HTTPException(
+            status_code=502,
+            detail="Unable to generate document access URL.",
+        ) from exc
+
+
+@router.get("/petitions/{petition_id}/documents")
+async def list_petition_documents(petition_id: int):
+    """List attachment metadata needed to request a document viewing URL."""
+
+    try:
+        return await db.list_petition_documents(petition_id)
+    except Exception as exc:
+        logger.exception("Could not list documents for petition %s", petition_id)
+        raise HTTPException(
+            status_code=502,
+            detail="Unable to retrieve petition documents.",
+        ) from exc
+
 
 
 @router.get("/dashboard", response_model=DashboardStatsResponse)
