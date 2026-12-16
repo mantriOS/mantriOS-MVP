@@ -31,6 +31,11 @@ def _count_items(values: list[Optional[str]]) -> list[CountByValue]:
     return [CountByValue(value=value, count=count) for value, count in counts.most_common()]
 
 
+@router.get("/health")
+async def health():
+    return {"health":"ok"}
+
+
 @router.get("/petitions", response_model=PetitionListResponse)
 async def list_petitions(
     page: int = Query(1, ge=1),
