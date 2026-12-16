@@ -1,3 +1,4 @@
+import asyncio
 from fastapi import APIRouter, HTTPException
 import logging
 
@@ -57,27 +58,36 @@ async def process_email(request: EmailRequest):
 
     # ── Step 1.5: Process Attachments and upload to S3 ───────────────────────
     try:
-        for attachment in request.attachments:
-            if attachment.data_base64:
-                # Upload to S3
-                s3_url = await upload_attachment_to_s3(
-                    petition_id=petition_id,
-                    filename=attachment.filename,
-                    content_type=attachment.content_type,
-                    data_base64=attachment.data_base64
+        attachments_with_data = [att for att in request.attachments if att.data_base64]
+        if attachments_with_data:
+            s3_urls = await asyncio.gather(
+                *(
+                    upload_attachment_to_s3(
+                        petition_id=petition_id,
+                        filename=att.filename,
+                        content_type=att.content_type,
+                        data_base64=att.data_base64,
+                    )
+                    for att in attachments_with_data
                 )
-                attachment.s3_url = s3_url
-                await db.insert_petition_document(
-                    petition_id=petition_id,
-                    filename=attachment.filename,
-                    document_type="other",
-                    document_summary="Original attachment received with the petition email.",
-                    relevant_information="",
-                    readability="not_assessed",
-                    s3_key=get_attachment_s3_key(petition_id, attachment.filename),
-                    mime_type=attachment.content_type,
-                    file_size_bytes=attachment.size_bytes,
+            )
+            doc_rows = []
+            for att, s3_url in zip(attachments_with_data, s3_urls):
+                att.s3_url = s3_url
+                doc_rows.append(
+                    {
+                        "petition_id": petition_id,
+                        "filename": att.filename,
+                        "document_type": "other",
+                        "document_summary": "Original attachment received with the petition email.",
+                        "relevant_information": "",
+                        "readability": "not_assessed",
+                        "s3_key": get_attachment_s3_key(petition_id, att.filename),
+                        "mime_type": att.content_type,
+                        "file_size_bytes": att.size_bytes,
+                    }
                 )
+            await db.insert_petition_documents(doc_rows)
     except Exception as e:
         logger.error("Failed to upload attachments to S3 for petition_id=%s: %s", petition_id, e)
         # Continue even if S3 upload fails, or fail the request depending on requirements.

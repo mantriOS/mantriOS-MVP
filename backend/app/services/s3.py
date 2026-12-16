@@ -1,10 +1,12 @@
-import os
-import boto3
+import asyncio
 import base64
+from functools import lru_cache
 import logging
-from botocore.exceptions import ClientError
-
+import os
 from pathlib import Path
+
+import boto3
+from botocore.exceptions import ClientError
 from dotenv import load_dotenv
 
 backend_dir = Path(__file__).resolve().parent.parent.parent
@@ -17,7 +19,10 @@ logger = logging.getLogger(__name__)
 S3_BUCKET_NAME = os.getenv("S3_BUCKET_NAME", "mantrios-attachments-936854376330")
 AWS_REGION = os.getenv("AWS_REGION", "ap-south-1")
 
+
+@lru_cache(maxsize=1)
 def get_s3_client():
+    """Return a cached S3 client so botocore models and TCP/TLS pools are reused."""
     access_key = os.getenv("AWS_ACCESS_KEY_ID")
     secret_key = os.getenv("AWS_SECRET_ACCESS_KEY")
     profile = os.getenv("AWS_PROFILE")
@@ -37,6 +42,7 @@ def get_s3_client():
             logger.warning("Failed to initialize S3 with profile %s: %s", profile, e)
     return boto3.client("s3", region_name=AWS_REGION)
 
+
 async def upload_attachment_to_s3(
     petition_id: int,
     filename: str,
@@ -51,7 +57,8 @@ async def upload_attachment_to_s3(
         raw_bytes = base64.b64decode(data_base64)
         object_key = get_attachment_s3_key(petition_id, filename)
 
-        s3.put_object(
+        await asyncio.to_thread(
+            s3.put_object,
             Bucket=S3_BUCKET_NAME,
             Key=object_key,
             Body=raw_bytes,
@@ -112,8 +119,9 @@ async def upload_branding_asset_to_s3(category: str, filename: str, content_type
     try:
         s3 = get_s3_client()
         object_key = f"email-branding/{category}/{filename}"
-        
-        s3.put_object(
+
+        await asyncio.to_thread(
+            s3.put_object,
             Bucket=S3_BUCKET_NAME,
             Key=object_key,
             Body=data_bytes,

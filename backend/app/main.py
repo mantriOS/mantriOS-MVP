@@ -11,8 +11,10 @@ logging.basicConfig(
 # basicConfig leaves the existing handlers in place. Set the root level either way.
 logging.getLogger().setLevel(log_level)
 
+from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -26,11 +28,22 @@ load_dotenv()
 from app.api.email_webhook import router as email_webhook_router
 from app.api.petitions import router as petitions_router
 from app.api.email_branding import router as email_branding_router
+from app.services import bedrock as bedrock_service
+from app.services import supabase as supabase_service
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    yield
+    await supabase_service.close_http_client()
+    await bedrock_service.close_http_client()
+
 
 app = FastAPI(
     title="AI Petition Processing System",
     description="FastAPI service for processing citizen petitions via Zapier & Gemini AI",
     version="1.0.0",
+    lifespan=lifespan,
 )
 
 frontend_origins = [
@@ -41,6 +54,7 @@ frontend_origins = [
     ).split(",")
     if origin.strip()
 ]
+app.add_middleware(GZipMiddleware, minimum_size=500)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=frontend_origins,

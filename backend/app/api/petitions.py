@@ -1,5 +1,4 @@
 import logging
-from collections import Counter
 from math import ceil
 from typing import Optional
 
@@ -7,7 +6,6 @@ from fastapi import APIRouter, HTTPException, Query
 
 from app.schemas.petitions import (
     AnalyticsResponse,
-    CountByValue,
     DashboardStatsResponse,
     OfficerOverrideRequest,
     OfficerOverrideResponse,
@@ -26,11 +24,6 @@ def _normalise(value: Optional[str]) -> Optional[str]:
     return value.strip() if value and value.strip() else None
 
 
-def _count_items(values: list[Optional[str]]) -> list[CountByValue]:
-    counts = Counter(value for value in values if value)
-    return [CountByValue(value=value, count=count) for value, count in counts.most_common()]
-
-
 @router.get("/health")
 async def health():
     return {"health":"ok"}
@@ -47,7 +40,9 @@ async def list_petitions(
 ) -> PetitionListResponse:
     """Return paginated petitions with optional real database-backed filters."""
     try:
-        petitions = await db.list_petitions(
+        result = await db.list_petitions_page(
+            page=page,
+            page_size=page_size,
             status=_normalise(status),
             priority=_normalise(priority),
             department=_normalise(department),
@@ -57,9 +52,8 @@ async def list_petitions(
         logger.exception("Could not list petitions")
         raise HTTPException(status_code=502, detail="Unable to retrieve petitions.") from exc
 
-    total = len(petitions)
-    start = (page - 1) * page_size
-    items = petitions[start : start + page_size]
+    total = result["total"]
+    items = result["items"]
     return PetitionListResponse(
         items=items,
         total=total,
@@ -72,19 +66,7 @@ async def list_petitions(
 @router.get("/petitions/{petition_id}", response_model=PetitionResponse)
 async def get_petition(petition_id: int) -> PetitionResponse:
     try:
-        petition = await db.get_petition(petition_id)
-        if petition is not None:
-            override = await db.get_petition_override(petition_id)
-            petition["officer_override"] = (
-                {
-                    "department_code": override.get("overridden_department_code"),
-                    "priority": override.get("overridden_priority"),
-                    "reason": override.get("override_reason"),
-                    "officer_id": override.get("officer_id"),
-                }
-                if override
-                else None
-            )
+        petition = await db.get_petition_detail(petition_id)
     except Exception as exc:
         logger.exception("Could not retrieve petition %s", petition_id)
         raise HTTPException(status_code=502, detail="Unable to retrieve the petition.") from exc
@@ -101,7 +83,7 @@ async def save_petition_override(
     """Save the officer's changes from the AI suggested department and priority."""
 
     try:
-        petition = await db.get_petition(petition_id)
+        petition = await db.get_petition_analysis_targets(petition_id)
         if petition is None:
             raise HTTPException(status_code=404, detail="Petition not found.")
         if not petition.get("analysis"):
@@ -222,48 +204,20 @@ async def list_petition_documents(petition_id: int):
 @router.get("/dashboard", response_model=DashboardStatsResponse)
 async def get_dashboard() -> DashboardStatsResponse:
     try:
-        petitions = await db.list_petitions()
+        stats = await db.get_dashboard_stats()
     except Exception as exc:
         logger.exception("Could not build dashboard")
         raise HTTPException(status_code=502, detail="Unable to retrieve dashboard data.") from exc
 
-    status_counts = Counter(p["status"].lower() for p in petitions)
-    urgent = [
-        p for p in petitions
-        if p["analysis"] and p["analysis"]["priority"].upper() == "HIGH"
-        and p["status"].lower() not in {"resolved", "rejected"}
-    ][:4]
-    return DashboardStatsResponse(
-        total=len(petitions),
-        pending=status_counts["pending"],
-        analysed=sum(1 for p in petitions if p["analysis"] is not None),
-        high_priority=sum(1 for p in petitions if p["analysis"] and p["analysis"]["priority"].upper() == "HIGH"),
-        forwarded=status_counts["forwarded"],
-        recent=petitions[:6],
-        urgent=urgent,
-        by_department=_count_items([p["analysis"]["department_code"] if p["analysis"] else None for p in petitions]),
-    )
+    return DashboardStatsResponse(**stats)
 
 
 @router.get("/analytics", response_model=AnalyticsResponse)
 async def get_analytics() -> AnalyticsResponse:
     try:
-        petitions = await db.list_petitions()
+        stats = await db.get_analytics_stats()
     except Exception as exc:
         logger.exception("Could not build analytics")
         raise HTTPException(status_code=502, detail="Unable to retrieve analytics data.") from exc
 
-    statuses = [p["status"] for p in petitions]
-    resolved = sum(status.lower() == "resolved" for status in statuses)
-    rejected = sum(status.lower() == "rejected" for status in statuses)
-    total = len(petitions)
-    return AnalyticsResponse(
-        total=total,
-        resolved=resolved,
-        rejected=rejected,
-        open=total - resolved - rejected,
-        resolution_rate=round((resolved / total) * 100) if total else 0,
-        by_department=_count_items([p["analysis"]["department_code"] if p["analysis"] else None for p in petitions]),
-        by_priority=_count_items([p["analysis"]["priority"] if p["analysis"] else None for p in petitions]),
-        by_status=_count_items(statuses),
-    )
+    return AnalyticsResponse(**stats)

@@ -1,10 +1,11 @@
 import asyncio
+from functools import lru_cache
 import json
 import logging
 import os
-import re
 from pathlib import Path
-from typing import Any, Dict
+import re
+from typing import Any, Dict, Optional
 
 import boto3
 from botocore.exceptions import ClientError
@@ -24,13 +25,45 @@ RAG_PROMPT_FILE_PATH = (
 )
 DEFAULT_BEDROCK_MODEL_ID = "google.gemma-3-27b-it"
 
+_http_client: Optional[httpx.AsyncClient] = None
+_http_client_loop: Optional[asyncio.AbstractEventLoop] = None
 
+
+def _get_http_client() -> httpx.AsyncClient:
+    """Return a shared, loop-aware keep-alive HTTP client for Bedrock calls."""
+    global _http_client, _http_client_loop
+    loop = asyncio.get_running_loop()
+    if (
+        _http_client is None
+        or _http_client.is_closed
+        or _http_client_loop is not loop
+    ):
+        _http_client = httpx.AsyncClient(
+            timeout=httpx.Timeout(60.0, connect=10.0),
+            limits=httpx.Limits(max_connections=50, max_keepalive_connections=10),
+        )
+        _http_client_loop = loop
+    return _http_client
+
+
+async def close_http_client() -> None:
+    """Close the shared Bedrock HTTP client during application shutdown."""
+    global _http_client, _http_client_loop
+    if _http_client is not None and not _http_client.is_closed:
+        await _http_client.aclose()
+    _http_client = None
+    _http_client_loop = None
+
+
+@lru_cache(maxsize=1)
 def load_system_prompt() -> str:
     """Loads the system prompt from prompts/petition_analysis.txt."""
     if not PROMPT_FILE_PATH.exists():
         raise FileNotFoundError(f"Prompt file not found at {PROMPT_FILE_PATH}")
     return PROMPT_FILE_PATH.read_text(encoding="utf-8").strip()
 
+
+@lru_cache(maxsize=1)
 def load_rag_prompt() -> str:
     """Load the RAG classification prompt."""
 
@@ -44,8 +77,9 @@ def load_rag_prompt() -> str:
     ).strip()
 
 
+@lru_cache(maxsize=1)
 def get_bedrock_client():
-    """Initializes the AWS Bedrock Runtime client via boto3."""
+    """Initializes and caches the AWS Bedrock Runtime client via boto3."""
     region = os.getenv("AWS_REGION", "ap-south-1")
     access_key = os.getenv("AWS_ACCESS_KEY_ID")
     secret_key = os.getenv("AWS_SECRET_ACCESS_KEY")
@@ -100,62 +134,62 @@ async def _invoke_bedrock_with_api_key(api_key: str, model_id: str, content_bloc
         "Content-Type": "application/json",
     }
 
-    async with httpx.AsyncClient(timeout=60.0) as client:
-        # Mantle's OpenAI-compatible chat format cannot represent Bedrock
-        # document blocks. Skip Mantle when attachments use that block type so
-        # canonicalization does not silently omit the files.
-        has_document_blocks = any("document" in block for block in http_blocks)
-        if not has_document_blocks:
-            mantle_url = f"https://bedrock-mantle.{region}.api.aws/v1/chat/completions"
-            openai_blocks = []
-            for block in http_blocks:
-                if "text" in block:
-                    openai_blocks.append({"type": "text", "text": block["text"]})
-                elif "image" in block:
-                    fmt = block["image"].get("format", "jpeg")
-                    b64 = block["image"]["source"]["bytes"]
-                    openai_blocks.append({
-                        "type": "image_url",
-                        "image_url": {"url": f"data:image/{fmt};base64,{b64}"},
-                    })
+    client = _get_http_client()
+    # Mantle's OpenAI-compatible chat format cannot represent Bedrock
+    # document blocks. Skip Mantle when attachments use that block type so
+    # canonicalization does not silently omit the files.
+    has_document_blocks = any("document" in block for block in http_blocks)
+    if not has_document_blocks:
+        mantle_url = f"https://bedrock-mantle.{region}.api.aws/v1/chat/completions"
+        openai_blocks = []
+        for block in http_blocks:
+            if "text" in block:
+                openai_blocks.append({"type": "text", "text": block["text"]})
+            elif "image" in block:
+                fmt = block["image"].get("format", "jpeg")
+                b64 = block["image"]["source"]["bytes"]
+                openai_blocks.append({
+                    "type": "image_url",
+                    "image_url": {"url": f"data:image/{fmt};base64,{b64}"},
+                })
 
-            final_content = (
-                openai_blocks[0]["text"]
-                if len(openai_blocks) == 1 and openai_blocks[0]["type"] == "text"
-                else openai_blocks
-            )
-            mantle_payload = {
-                "model": model_id,
-                "messages": [{"role": "user", "content": final_content}],
-                "temperature": 0.2,
-                "max_tokens": 1024,
-            }
-            try:
-                res = await client.post(mantle_url, headers=headers, json=mantle_payload)
-                if res.status_code == 200:
-                    data = res.json()
-                    return data["choices"][0]["message"]["content"]
-                logger.error("Bedrock Mantle failed: HTTP %s - %s", res.status_code, res.text)
-            except Exception as e:
-                logger.debug("Bedrock Mantle attempt failed (%s); trying Bedrock Runtime", e)
-        else:
-            logger.info("Skipping Bedrock Mantle because document attachments require Converse blocks.")
-
-        # Option B: Standard Bedrock runtime converse endpoint with Bearer token
-        converse_url = f"https://bedrock-runtime.{region}.amazonaws.com/model/{model_id}/converse"
-        converse_payload = {
-            "messages": [{"role": "user", "content": http_blocks}],
-            "inferenceConfig": {"temperature": 0.2, "maxTokens": 1024},
+        final_content = (
+            openai_blocks[0]["text"]
+            if len(openai_blocks) == 1 and openai_blocks[0]["type"] == "text"
+            else openai_blocks
+        )
+        mantle_payload = {
+            "model": model_id,
+            "messages": [{"role": "user", "content": final_content}],
+            "temperature": 0.2,
+            "max_tokens": 1024,
         }
+        try:
+            res = await client.post(mantle_url, headers=headers, json=mantle_payload)
+            if res.status_code == 200:
+                data = res.json()
+                return data["choices"][0]["message"]["content"]
+            logger.error("Bedrock Mantle failed: HTTP %s - %s", res.status_code, res.text)
+        except Exception as e:
+            logger.debug("Bedrock Mantle attempt failed (%s); trying Bedrock Runtime", e)
+    else:
+        logger.info("Skipping Bedrock Mantle because document attachments require Converse blocks.")
 
-        res = await client.post(converse_url, headers=headers, json=converse_payload)
-        if res.status_code != 200:
-            raise RuntimeError(
-                f"Bedrock Converse API call failed with HTTP {res.status_code}: {res.text}"
-            )
+    # Option B: Standard Bedrock runtime converse endpoint with Bearer token
+    converse_url = f"https://bedrock-runtime.{region}.amazonaws.com/model/{model_id}/converse"
+    converse_payload = {
+        "messages": [{"role": "user", "content": http_blocks}],
+        "inferenceConfig": {"temperature": 0.2, "maxTokens": 1024},
+    }
 
-        data = res.json()
-        return data["output"]["message"]["content"][0]["text"]
+    res = await client.post(converse_url, headers=headers, json=converse_payload)
+    if res.status_code != 200:
+        raise RuntimeError(
+            f"Bedrock Converse API call failed with HTTP {res.status_code}: {res.text}"
+        )
+
+    data = res.json()
+    return data["output"]["message"]["content"][0]["text"]
 
 
 def _invoke_bedrock_sync(model_id: str, content_blocks: list) -> str:

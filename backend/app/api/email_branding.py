@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import uuid
 from typing import List, Optional
@@ -34,6 +35,19 @@ def _validate_image(file: UploadFile) -> None:
 
 # ── Global Email Branding (Header & Footer) ───────────────────────────────────
 
+async def _fetch_branding_html(url: Optional[str], kind: str) -> Optional[str]:
+    if not url:
+        return None
+    try:
+        client = db._get_http_client()
+        resp = await client.get(url, timeout=5.0)
+        if resp.status_code == 200:
+            return resp.text
+    except Exception as exc:
+        logger.warning("Could not fetch %s HTML from S3: %s", kind, exc)
+    return None
+
+
 @router.get("/config", response_model=EmailBrandingResponse)
 async def get_branding_config():
     """Returns the currently active global header and footer image configuration."""
@@ -41,36 +55,16 @@ async def get_branding_config():
         config = await db.get_email_branding()
         header_url = config.get("header_url")
         header_filename = config.get("header_filename") or ""
-
-        # Check if header is an HTML template or image
         header_type = "html" if header_filename.endswith(".html") else "image"
-        header_html = None
 
-        if header_type == "html" and header_url:
-            try:
-                import httpx
-                async with httpx.AsyncClient(timeout=5.0) as client:
-                    resp = await client.get(header_url)
-                    if resp.status_code == 200:
-                        header_html = resp.text
-            except Exception as e:
-                logger.warning("Could not fetch header HTML from S3: %s", e)
-
-        # Check if footer is an HTML template or image
         footer_url = config.get("footer_url")
         footer_filename = config.get("footer_filename") or ""
         footer_type = "html" if footer_filename.endswith(".html") else "image"
-        footer_html = None
 
-        if footer_type == "html" and footer_url:
-            try:
-                import httpx
-                async with httpx.AsyncClient(timeout=5.0) as client:
-                    resp = await client.get(footer_url)
-                    if resp.status_code == 200:
-                        footer_html = resp.text
-            except Exception as e:
-                logger.warning("Could not fetch footer HTML from S3: %s", e)
+        header_html, footer_html = await asyncio.gather(
+            _fetch_branding_html(header_url, "header") if header_type == "html" else asyncio.sleep(0, result=None),
+            _fetch_branding_html(footer_url, "footer") if footer_type == "html" else asyncio.sleep(0, result=None),
+        )
 
         return EmailBrandingResponse(
             id=config.get("id", "global_default"),
