@@ -70,11 +70,7 @@ async def process_email(request: EmailRequest):
                 await db.insert_petition_document(
                     petition_id=petition_id,
                     filename=attachment.filename,
-                    document_type=(
-                        attachment.filename.rsplit(".", 1)[-1].lower()
-                        if "." in attachment.filename
-                        else "attachment"
-                    ),
+                    document_type="other",
                     document_summary="Original attachment received with the petition email.",
                     relevant_information="",
                     readability="not_assessed",
